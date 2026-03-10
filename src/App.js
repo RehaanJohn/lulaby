@@ -1,28 +1,22 @@
-import React from "react";
-import { auth, provider } from "./firebase";
-import { signInWithPopup } from "firebase/auth";
+import { BrowserRouter as Router, Routes, Route } from "react-router-dom";
+import Login from "./pages/Login";
+import Dashboard from "./pages/Dashboard";
+import Chat from "./pages/Chat";
 
 function App() {
 
-  const handleLogin = async () => {
-    try {
-      const result = await signInWithPopup(auth, provider);
-      console.log(result.user);
-      alert("Login successful");
-    } catch (error) {
-      console.log(error);
-    }
-  };
-
   return (
-    <div style={{textAlign:"center", marginTop:"200px"}}>
-      <h1>Financial AI Dashboard</h1>
+    <Router>
 
-      <button onClick={handleLogin}>
-        Sign in with Google
-      </button>
-    </div>
+      <Routes>
+        <Route path="/" element={<Login />} />
+        <Route path="/dashboard" element={<Dashboard />} />
+        <Route path="/chat" element={<Chat />} />
+      </Routes>
+
+    </Router>
   );
+
 }
 
 export default App;
