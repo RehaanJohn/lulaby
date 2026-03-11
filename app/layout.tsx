@@ -14,8 +14,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Lulaby - Gmail AI Assistant",
-  description: "AI-powered Gmail assistant with secure authentication",
+  title: "Fintech - Your Intelligent Financial Assistant",
+  description: "AI-powered financial assistant with secure authentication",
 };
 
 export default function RootLayout({

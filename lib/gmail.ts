@@ -1,5 +1,13 @@
 import { google } from 'googleapis';
 
+export interface GmailAttachment {
+  filename: string;
+  mimeType: string;
+  size: number;
+  attachmentId: string;
+  data?: string; // base64 encoded data
+}
+
 export interface GmailMessage {
   id: string;
   threadId: string;
@@ -9,6 +17,7 @@ export interface GmailMessage {
   date: string;
   snippet: string;
   body: string;
+  attachments?: GmailAttachment[];
 }
 
 const getRedirectUri = () => {
@@ -78,15 +87,30 @@ export async function getMessage(
   };
 
   let body = '';
+  const attachments: GmailAttachment[] = [];
+
+  // Extract body and attachments
   if (message.payload?.body?.data) {
     body = Buffer.from(message.payload.body.data, 'base64').toString('utf-8');
   } else if (message.payload?.parts) {
     for (const part of message.payload.parts) {
+      // Check for attachments
+      if (part.filename && part.body?.attachmentId) {
+        attachments.push({
+          filename: part.filename,
+          mimeType: part.mimeType || 'application/octet-stream',
+          size: part.body.size || 0,
+          attachmentId: part.body.attachmentId,
+        });
+      }
+      
+      // Extract text body
       if (part.mimeType === 'text/plain' && part.body?.data) {
         body = Buffer.from(part.body.data, 'base64').toString('utf-8');
-        break;
       }
     }
+    
+    // Fallback to HTML if no plain text
     if (!body) {
       for (const part of message.payload.parts) {
         if (part.mimeType === 'text/html' && part.body?.data) {
@@ -106,6 +130,7 @@ export async function getMessage(
     date: getHeader('Date'),
     snippet: message.snippet || '',
     body,
+    attachments: attachments.length > 0 ? attachments : undefined,
   };
 }
 
@@ -115,4 +140,20 @@ export async function searchMessages(
   maxResults: number = 5
 ): Promise<GmailMessage[]> {
   return listMessages(accessToken, maxResults, query);
+}
+
+export async function getAttachment(
+  accessToken: string,
+  messageId: string,
+  attachmentId: string
+): Promise<string> {
+  const gmail = await getGmailClient(accessToken);
+
+  const response = await gmail.users.messages.attachments.get({
+    userId: 'me',
+    messageId,
+    id: attachmentId,
+  });
+
+  return response.data.data || '';
 }
