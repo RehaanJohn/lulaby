@@ -1,5 +1,32 @@
 import { google } from 'googleapis';
 
+// Helper function to strip HTML tags and decode entities (optimized)
+function stripHtml(html: string): string {
+  if (!html) return '';
+  
+  // Quick check if it's HTML
+  if (!html.includes('<')) return html;
+  
+  // Remove script and style tags with content
+  let text = html.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, '');
+  
+  // Remove all HTML tags
+  text = text.replace(/<[^>]+>/g, ' ');
+  
+  // Decode common HTML entities
+  text = text
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&[a-z]+;/g, ' '); // Remove other entities
+  
+  // Clean up whitespace (single pass)
+  return text.replace(/\s+/g, ' ').trim();
+}
+
 export interface GmailAttachment {
   filename: string;
   mimeType: string;
@@ -89,11 +116,14 @@ export async function getMessage(
   let body = '';
   const attachments: GmailAttachment[] = [];
 
-  // Extract body and attachments
-  if (message.payload?.body?.data) {
-    body = Buffer.from(message.payload.body.data, 'base64').toString('utf-8');
-  } else if (message.payload?.parts) {
-    for (const part of message.payload.parts) {
+  // Recursive function to extract body from nested parts (optimized)
+  const extractBodyFromParts = (parts: any[], depth: number = 0): string => {
+    // Limit recursion depth to prevent performance issues
+    if (depth > 3 || !parts || parts.length === 0) return '';
+    
+    let extractedBody = '';
+    
+    for (const part of parts) {
       // Check for attachments
       if (part.filename && part.body?.attachmentId) {
         attachments.push({
@@ -102,24 +132,77 @@ export async function getMessage(
           size: part.body.size || 0,
           attachmentId: part.body.attachmentId,
         });
+        continue;
       }
       
-      // Extract text body
+      // Extract text body first (prefer plain text)
       if (part.mimeType === 'text/plain' && part.body?.data) {
-        body = Buffer.from(part.body.data, 'base64').toString('utf-8');
+        const decoded = Buffer.from(part.body.data, 'base64').toString('utf-8');
+        if (decoded && decoded.length > extractedBody.length) {
+          extractedBody = decoded;
+          // If we found a good plain text body, we can return early
+          if (extractedBody.length > 200) return extractedBody;
+        }
       }
-    }
-    
-    // Fallback to HTML if no plain text
-    if (!body) {
-      for (const part of message.payload.parts) {
-        if (part.mimeType === 'text/html' && part.body?.data) {
-          body = Buffer.from(part.body.data, 'base64').toString('utf-8');
-          break;
+      
+      // If this part has nested parts, recurse
+      if (part.parts && Array.isArray(part.parts)) {
+        const nestedBody = extractBodyFromParts(part.parts, depth + 1);
+        if (nestedBody && nestedBody.length > extractedBody.length) {
+          extractedBody = nestedBody;
         }
       }
     }
+    
+    // Fallback to HTML only if no plain text found
+    if (!extractedBody || extractedBody.length < 100) {
+      for (const part of parts) {
+        if (part.mimeType === 'text/html' && part.body?.data) {
+          extractedBody = Buffer.from(part.body.data, 'base64').toString('utf-8');
+          break;
+        }
+        if (part.parts && Array.isArray(part.parts)) {
+          for (const nestedPart of part.parts) {
+            if (nestedPart.mimeType === 'text/html' && nestedPart.body?.data) {
+              extractedBody = Buffer.from(nestedPart.body.data, 'base64').toString('utf-8');
+              break;
+            }
+          }
+        }
+        if (extractedBody) break;
+      }
+    }
+    
+    return extractedBody;
+  };
+
+  // Extract body and attachments
+  if (message.payload?.body?.data) {
+    body = Buffer.from(message.payload.body.data, 'base64').toString('utf-8');
+  } else if (message.payload?.parts) {
+    body = extractBodyFromParts(message.payload.parts);
   }
+
+  // If body appears to be HTML, strip tags to get plain text (limit size first)
+  if (body && (body.includes('<html') || body.includes('<!DOCTYPE'))) {
+    // Limit HTML processing to first 15000 chars for speed
+    if (body.length > 15000) {
+      body = body.substring(0, 15000);
+    }
+    body = stripHtml(body);
+  }
+
+  // Limit final body size to prevent issues
+  if (body.length > 10000) {
+    body = body.substring(0, 10000);
+  }
+
+  console.log('Gmail message extracted:', {
+    id: message.id,
+    subject: getHeader('Subject'),
+    bodyLength: body.length,
+    hasAttachments: attachments.length > 0
+  });
 
   return {
     id: message.id || '',

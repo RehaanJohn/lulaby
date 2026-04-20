@@ -29,15 +29,11 @@ export default function BankSchemesPage() {
   const [error, setError] = useState("");
   const [transactionData, setTransactionData] = useState<any>(null);
   
-  // Form state
-  const [monthlyIncome, setMonthlyIncome] = useState("");
-  const [monthlySavings, setMonthlySavings] = useState("");
-  const [age, setAge] = useState("");
-  const [employmentStatus, setEmploymentStatus] = useState("Salaried");
-  const [existingSavings, setExistingSavings] = useState("");
-  const [dependents, setDependents] = useState("");
-  const [financialGoals, setFinancialGoals] = useState<string[]>([]);
-  const [riskTolerance, setRiskTolerance] = useState<'low' | 'medium' | 'high'>('medium');
+  // MLX state
+  const [mlxLoading, setMlxLoading] = useState(false);
+  const [mlxResponse, setMlxResponse] = useState<any>(null);
+  const [mlxError, setMlxError] = useState("");
+  const [emailInfo, setEmailInfo] = useState<{ subject: string; from: string; date: string } | null>(null);
   
   const { user, logout } = useAuth();
   const router = useRouter();
@@ -55,92 +51,157 @@ export default function BankSchemesPage() {
       try {
         const parsed = JSON.parse(storedData);
         setTransactionData(parsed);
-        
-        // Auto-trigger recommendations with transaction data
-        setTimeout(() => {
-          getRecommendationsWithTransactionData(parsed);
-        }, 1000);
       } catch (error) {
         console.error('Failed to parse transaction data:', error);
       }
     }
   }, []);
 
-  const toggleGoal = (goal: string) => {
-    setFinancialGoals(prev => 
-      prev.includes(goal) 
-        ? prev.filter(g => g !== goal)
-        : [...prev, goal]
-    );
-  };
-
-  const getRecommendationsWithTransactionData = async (txnData: any) => {
-    setLoading(true);
-    setError("");
-    setRecommendations(null);
+  const generateMLXResponse = async () => {
+    setMlxLoading(true);
+    setMlxError("");
+    setMlxResponse(null);
 
     try {
-      const financialProfile: any = {
-        transactionData: txnData
-      };
+      // Get access token from localStorage
+      const accessToken = localStorage.getItem('gmailAccessToken');
       
-      // Include form data if available
-      if (monthlyIncome) financialProfile.monthlyIncome = parseFloat(monthlyIncome);
-      if (monthlySavings) financialProfile.monthlySavings = parseFloat(monthlySavings);
-      if (age) financialProfile.age = parseInt(age);
-      if (employmentStatus) financialProfile.employmentStatus = employmentStatus;
-      if (existingSavings) financialProfile.existingSavings = parseFloat(existingSavings);
-      if (dependents) financialProfile.dependents = parseInt(dependents);
-      if (financialGoals.length > 0) financialProfile.financialGoals = financialGoals;
-      financialProfile.riskTolerance = riskTolerance;
+      let emailContent = '';
+      let emailFound = false;
+      
+      if (!accessToken) {
+        setMlxError("Please connect your Gmail account first (click 'Authenticate Gmail' in the navbar)");
+        setMlxLoading(false);
+        return;
+      }
 
-      const response = await fetch('/api/bank-schemes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(financialProfile),
+      try {
+        // Fetch latest email from rehaanrafael.john@gmail.com
+        const gmailResponse = await fetch('/api/gmail/read', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            accessToken,
+            query: 'from:rehaanrafael.john@gmail.com',
+            maxResults: 1
+          }),
+        });
+
+        const gmailData = await gmailResponse.json();
+        
+        if (gmailData.success && gmailData.data && gmailData.data.length > 0) {
+          const emailMessage = gmailData.data[0];
+          // Prioritize full body over snippet
+          let rawContent = emailMessage.body || emailMessage.snippet || '';
+          emailFound = true;
+          
+          // Pre-process: Extract only relevant bank statement content
+          // Look for keywords and trim unnecessary content
+          const keywords = ['account', 'transaction', 'balance', 'debit', 'credit', 'statement', 'bank', 'UPI', 'IFSC', 'MICR'];
+          
+          // Limit content to 8000 characters to speed up processing
+          if (rawContent.length > 8000) {
+            // Try to find bank statement section
+            const statementStart = rawContent.search(/(statement|account|saving|balance)/i);
+            if (statementStart > 0 && statementStart < rawContent.length / 2) {
+              rawContent = rawContent.substring(statementStart);
+            }
+            rawContent = rawContent.substring(0, 8000);
+          }
+          
+          // Remove excessive whitespace
+          emailContent = rawContent.replace(/\s+/g, ' ').trim();
+          
+          // Store email info for display
+          setEmailInfo({
+            subject: emailMessage.subject || 'No subject',
+            from: emailMessage.from || 'Unknown',
+            date: emailMessage.date || 'Unknown date'
+          });
+          
+          console.log('Email fetched:', {
+            subject: emailMessage.subject,
+            from: emailMessage.from,
+            originalLength: rawContent.length,
+            processedLength: emailContent.length,
+            hasBody: !!emailMessage.body,
+            hasSnippet: !!emailMessage.snippet
+          });
+
+          if (!emailContent || emailContent.length < 50) {
+            throw new Error('Email content is empty or too short');
+          }
+        } else {
+          throw new Error('No email found from rehaanrafael.john@gmail.com');
+        }
+      } catch (gmailError: any) {
+        console.error('Gmail fetch error:', gmailError);
+        setMlxError(`Failed to fetch email: ${gmailError.message}. Make sure you have connected Gmail and there's an email from rehaanrafael.john@gmail.com`);
+        setMlxLoading(false);
+        return;
+      }
+
+      if (!emailFound || !emailContent) {
+        setMlxError('No email content found. Please ensure you have an email from rehaanrafael.john@gmail.com with bank statement data.');
+        setMlxLoading(false);
+        return;
+      }
+
+      const systemPrompt = `Extract bank statement data as JSON. Include: accountDetails (accountType, accountNumber, holderName, address, branchName, branchCode, micrCode, ifscCode, nomineeRegistered, availableBalance), transactionOverview (openingBalance, openingDate, transactions array with date, description, refNo, credit, debit, balance), summary (totalCredits, totalDebits, closingBalance, transactionCount). Return only valid JSON.`;
+
+      const userPrompt = `Extract bank statement from:\n\n${emailContent}`;
+
+      console.log('Sending to MLX:', {
+        emailLength: emailContent.length,
+        systemPromptLength: systemPrompt.length,
+        userPromptLength: userPrompt.length
       });
 
-      const data = await response.json();
+      const response = await fetch('http://127.0.0.1:8080/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt }
+          ],
+          temperature: 0.5,
+          max_tokens: 2000
+        }),
+      });
 
-      if (data.error) {
-        setError(data.error);
-      } else {
-        setRecommendations(data);
+      if (!response.ok) {
+        throw new Error(`MLX server error: ${response.status}`);
       }
+
+      const data = await response.json();
+      setMlxResponse(data);
     } catch (err: any) {
-      setError(err.message || 'Failed to get recommendations');
+      setMlxError(err.message || 'Failed to get MLX response');
     } finally {
-      setLoading(false);
+      setMlxLoading(false);
     }
   };
 
-  const getRecommendations = async () => {
+  const generateGeminiRecommendations = async () => {
+    if (!mlxResponse) {
+      setError("Please generate MLX response first");
+      return;
+    }
+
     setLoading(true);
     setError("");
     setRecommendations(null);
 
     try {
-      const financialProfile: any = {};
+      // Extract the MLX content for the prompt
+      const mlxContent = mlxResponse?.choices?.[0]?.message?.content || JSON.stringify(mlxResponse);
       
-      // Include transaction data if available
-      if (transactionData) {
-        financialProfile.transactionData = transactionData;
-      }
-      
-      if (monthlyIncome) financialProfile.monthlyIncome = parseFloat(monthlyIncome);
-      if (monthlySavings) financialProfile.monthlySavings = parseFloat(monthlySavings);
-      if (age) financialProfile.age = parseInt(age);
-      if (employmentStatus) financialProfile.employmentStatus = employmentStatus;
-      if (existingSavings) financialProfile.existingSavings = parseFloat(existingSavings);
-      if (dependents) financialProfile.dependents = parseInt(dependents);
-      if (financialGoals.length > 0) financialProfile.financialGoals = financialGoals;
-      financialProfile.riskTolerance = riskTolerance;
-
-      if (!financialProfile.monthlyIncome && !financialProfile.monthlySavings && !financialProfile.age && !financialProfile.transactionData) {
-        setError("Please provide at least your income, savings, age, or connect Gmail to analyze your transactions");
-        setLoading(false);
-        return;
-      }
+      const financialProfile: any = {
+        mlxAnalysis: mlxContent,
+        transactionData: transactionData,
+        requestedBanks: ["SBI", "ICICI Bank", "Bank of India"]
+      };
 
       const response = await fetch('/api/bank-schemes', {
         method: 'POST',
@@ -171,16 +232,6 @@ export default function BankSchemesPage() {
     }
   };
 
-  const goalOptions = [
-    "Retirement planning",
-    "Buy a house",
-    "Children's education",
-    "Tax saving",
-    "Emergency fund",
-    "Wealth creation",
-    "Short-term savings"
-  ];
-
   return (
     <div className="min-h-screen bg-gradient-to-br from-gray-900 via-gray-800 to-black text-white">
       <Navbar />
@@ -193,168 +244,125 @@ export default function BankSchemesPage() {
                 <path d="M8.433 7.418c.155-.103.346-.196.567-.267v1.698a2.305 2.305 0 01-.567-.267C8.07 8.34 8 8.114 8 8c0-.114.07-.34.433-.582zM11 12.849v-1.698c.22.071.412.164.567.267.364.243.433.468.433.582 0 .114-.07.34-.433.582a2.305 2.305 0 01-.567.267z"/>
                 <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-13a1 1 0 10-2 0v.092a4.535 4.535 0 00-1.676.662C6.602 6.234 6 7.009 6 8c0 .99.602 1.765 1.324 2.246.48.32 1.054.545 1.676.662v1.941c-.391-.127-.68-.317-.843-.504a1 1 0 10-1.51 1.31c.562.649 1.413 1.076 2.353 1.253V15a1 1 0 102 0v-.092a4.535 4.535 0 001.676-.662C13.398 13.766 14 12.991 14 12c0-.99-.602-1.765-1.324-2.246A4.535 4.535 0 0011 9.092V7.151c.391.127.68.317.843.504a1 1 0 101.511-1.31c-.563-.649-1.413-1.076-2.354-1.253V5z" clipRule="evenodd"/>
               </svg>
-              <span className="text-sm font-medium text-emerald-400">Gemini AI • Personalized Banking</span>
+              <span className="text-sm font-medium text-emerald-400">MLX AI + Gemini • Hybrid Analysis</span>
             </div>
             <h2 className="text-5xl font-bold tracking-tight mb-4 bg-gradient-to-r from-white via-gray-200 to-gray-400 bg-clip-text text-transparent">
               Bank Scheme Recommendations
             </h2>
             <p className="text-xl text-gray-400 max-w-2xl mx-auto">
-              Get personalized banking and investment recommendations powered by Google Gemini AI
+              Get personalized banking and investment recommendations powered by MLX and Gemini AI
             </p>
           </div>
 
           <div className="grid lg:grid-cols-3 gap-6">
-            {/* Input Form */}
+            {/* MLX Response Panel */}
             <div className="lg:col-span-1">
               <div className="sticky top-24 rounded-2xl bg-gradient-to-br from-gray-800 to-gray-900 border border-gray-700/50 p-6 shadow-2xl">
                 <div className="flex items-center gap-3 mb-6 pb-4 border-b border-gray-700/50">
-                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center">
+                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-purple-500 to-pink-600 flex items-center justify-center">
                     <svg className="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
                     </svg>
                   </div>
                   <div className="flex-1">
-                    <h3 className="text-lg font-semibold text-white">Your Profile</h3>
-                    <p className="text-sm text-gray-400">Financial details</p>
+                    <h3 className="text-lg font-semibold text-white">MLX AI Model</h3>
+                    <p className="text-sm text-gray-400">Bank statement extraction</p>
                   </div>
                 </div>
 
-                <div className="space-y-4">
-                  <div>
-                    <label className="block text-sm font-medium text-gray-300 mb-2">Monthly Income (₹)</label>
-                    <input
-                      type="number"
-                      value={monthlyIncome}
-                      onChange={(e) => setMonthlyIncome(e.target.value)}
-                      className="w-full rounded-lg border border-gray-600 bg-gray-900/50 px-4 py-2.5 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
-                      placeholder="50000"
-                    />
-                  </div>
+                <div className="mb-4 p-3 bg-blue-500/10 border border-blue-500/20 rounded-lg">
+                  <p className="text-xs text-blue-300">
+                    💡 This will scan your latest email from <span className="font-mono">rehaanrafael.john@gmail.com</span> for bank statement data
+                  </p>
+                </div>
 
-                  <div>
-                    <label className="block text-sm font-medium text-gray-300 mb-2">Monthly Savings (₹)</label>
-                    <input
-                      type="number"
-                      value={monthlySavings}
-                      onChange={(e) => setMonthlySavings(e.target.value)}
-                      className="w-full rounded-lg border border-gray-600 bg-gray-900/50 px-4 py-2.5 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
-                      placeholder="10000"
-                    />
+                <button
+                  onClick={generateMLXResponse}
+                  disabled={mlxLoading}
+                  className="w-full group relative overflow-hidden rounded-xl bg-gradient-to-r from-purple-600 to-pink-600 p-[2px] transition-all hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
+                >
+                  <div className="relative flex items-center justify-center gap-3 rounded-xl bg-gray-900 px-6 py-4 transition-colors group-hover:bg-transparent group-disabled:bg-gray-900">
+                    {mlxLoading ? (
+                      <>
+                        <svg className="animate-spin h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                        </svg>
+                        <span className="font-semibold text-white">Extracting Data...</span>
+                      </>
+                    ) : (
+                      <>
+                        <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                        </svg>
+                        <span className="font-semibold text-white">Extract from Email</span>
+                      </>
+                    )}
                   </div>
+                </button>
 
-                  <div>
-                    <label className="block text-sm font-medium text-gray-300 mb-2">Age</label>
-                    <input
-                      type="number"
-                      value={age}
-                      onChange={(e) => setAge(e.target.value)}
-                      className="w-full rounded-lg border border-gray-600 bg-gray-900/50 px-4 py-2.5 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
-                      placeholder="30"
-                    />
+                {emailInfo && (
+                  <div className="mt-4 p-3 bg-green-500/10 border border-green-500/20 rounded-lg">
+                    <p className="text-xs font-semibold text-green-300 mb-1">✓ Email Found</p>
+                    <p className="text-xs text-gray-300">
+                      <strong>Subject:</strong> {emailInfo.subject}
+                    </p>
+                    <p className="text-xs text-gray-400 mt-1">
+                      From: {emailInfo.from} • {emailInfo.date}
+                    </p>
                   </div>
+                )}
 
-                  <div>
-                    <label htmlFor="employment-status" className="block text-sm font-medium text-gray-300 mb-2">Employment Status</label>
-                    <select
-                      id="employment-status"
-                      value={employmentStatus}
-                      onChange={(e) => setEmploymentStatus(e.target.value)}
-                      className="w-full rounded-lg border border-gray-600 bg-gray-900/50 px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
+                {mlxError && (
+                  <div className="mt-4 p-3 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-sm">
+                    {mlxError}
+                  </div>
+                )}
+
+                {mlxResponse && (
+                  <div className="mt-6">
+                    <h4 className="text-sm font-semibold text-gray-300 mb-3">📊 Extracted Bank Statement Data</h4>
+                    <div className="bg-gray-900/50 rounded-xl p-4 border border-gray-700/50 max-h-96 overflow-y-auto">
+                      <pre className="text-xs text-gray-300 whitespace-pre-wrap">
+                        {JSON.stringify(mlxResponse, null, 2)}
+                      </pre>
+                    </div>
+                  </div>
+                )}
+
+                {mlxResponse && (
+                  <div className="mt-6 pt-6 border-t border-gray-700/50">
+                    <h4 className="text-sm font-semibold text-gray-300 mb-3">Step 2: Get Bank Recommendations</h4>
+                    <button
+                      onClick={generateGeminiRecommendations}
+                      disabled={loading}
+                      className="w-full group relative overflow-hidden rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 p-[2px] transition-all hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
                     >
-                      <option>Salaried</option>
-                      <option>Self-employed</option>
-                      <option>Student</option>
-                      <option>Retired</option>
-                      <option>Unemployed</option>
-                    </select>
+                      <div className="relative flex items-center justify-center gap-3 rounded-xl bg-gray-900 px-6 py-4 transition-colors group-hover:bg-transparent group-disabled:bg-gray-900">
+                        {loading ? (
+                          <>
+                            <svg className="animate-spin h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                            </svg>
+                            <span className="font-semibold text-white">Analyzing...</span>
+                          </>
+                        ) : (
+                          <>
+                            <svg className="w-5 h-5 text-white" fill="currentColor" viewBox="0 0 20 20">
+                              <path d="M8.433 7.418c.155-.103.346-.196.567-.267v1.698a2.305 2.305 0 01-.567-.267C8.07 8.34 8 8.114 8 8c0-.114.07-.34.433-.582zM11 12.849v-1.698c.22.071.412.164.567.267.364.243.433.468.433.582 0 .114-.07.34-.433.582a2.305 2.305 0 01-.567.267z"/>
+                              <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-13a1 1 0 10-2 0v.092a4.535 4.535 0 00-1.676.662C6.602 6.234 6 7.009 6 8c0 .99.602 1.765 1.324 2.246.48.32 1.054.545 1.676.662v1.941c-.391-.127-.68-.317-.843-.504a1 1 0 10-1.51 1.31c.562.649 1.413 1.076 2.353 1.253V15a1 1 0 102 0v-.092a4.535 4.535 0 001.676-.662C13.398 13.766 14 12.991 14 12c0-.99-.602-1.765-1.324-2.246A4.535 4.535 0 0011 9.092V7.151c.391.127.68.317.843.504a1 1 0 101.511-1.31c-.563-.649-1.413-1.076-2.354-1.253V5z" clipRule="evenodd"/>
+                            </svg>
+                            <span className="font-semibold text-white">Generate Gemini Recommendations</span>
+                          </>
+                        )}
+                      </div>
+                    </button>
+                    <p className="mt-3 text-xs text-gray-400 text-center">
+                      Get curated schemes from SBI, ICICI & Bank of India
+                    </p>
                   </div>
-
-                  <div>
-                    <label className="block text-sm font-medium text-gray-300 mb-2">Existing Savings (₹)</label>
-                    <input
-                      type="number"
-                      value={existingSavings}
-                      onChange={(e) => setExistingSavings(e.target.value)}
-                      className="w-full rounded-lg border border-gray-600 bg-gray-900/50 px-4 py-2.5 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
-                      placeholder="200000"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-medium text-gray-300 mb-2">Number of Dependents</label>
-                    <input
-                      type="number"
-                      value={dependents}
-                      onChange={(e) => setDependents(e.target.value)}
-                      className="w-full rounded-lg border border-gray-600 bg-gray-900/50 px-4 py-2.5 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
-                      placeholder="2"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-medium text-gray-300 mb-2">Financial Goals</label>
-                    <div className="space-y-2">
-                      {goalOptions.map(goal => (
-                        <button
-                          key={goal}
-                          onClick={() => toggleGoal(goal)}
-                          className={`w-full text-left px-3 py-2 rounded-lg border text-sm transition-colors ${
-                            financialGoals.includes(goal)
-                              ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
-                              : 'bg-gray-900/50 border-gray-600 text-gray-400 hover:text-white hover:border-gray-500'
-                          }`}
-                        >
-                          {goal}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-medium text-gray-300 mb-2">Risk Tolerance</label>
-                    <div className="grid grid-cols-3 gap-2">
-                      {(['low', 'medium', 'high'] as const).map(risk => (
-                        <button
-                          key={risk}
-                          onClick={() => setRiskTolerance(risk)}
-                          className={`px-3 py-2 rounded-lg border text-sm font-medium capitalize transition-colors ${
-                            riskTolerance === risk
-                              ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
-                              : 'bg-gray-900/50 border-gray-600 text-gray-400 hover:text-white hover:border-gray-500'
-                          }`}
-                        >
-                          {risk}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <button
-                    onClick={getRecommendations}
-                    disabled={loading}
-                    className="w-full group relative overflow-hidden rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 p-[2px] transition-all hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100 mt-6"
-                  >
-                    <div className="relative flex items-center justify-center gap-3 rounded-xl bg-gray-900 px-6 py-4 transition-colors group-hover:bg-transparent group-disabled:bg-gray-900">
-                      {loading ? (
-                        <>
-                          <svg className="animate-spin h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                          </svg>
-                          <span className="font-semibold text-white">Analyzing...</span>
-                        </>
-                      ) : (
-                        <>
-                          <svg className="w-5 h-5 text-white" fill="currentColor" viewBox="0 0 20 20">
-                            <path d="M8.433 7.418c.155-.103.346-.196.567-.267v1.698a2.305 2.305 0 01-.567-.267C8.07 8.34 8 8.114 8 8c0-.114.07-.34.433-.582zM11 12.849v-1.698c.22.071.412.164.567.267.364.243.433.468.433.582 0 .114-.07.34-.433.582a2.305 2.305 0 01-.567.267z"/>
-                            <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-13a1 1 0 10-2 0v.092a4.535 4.535 0 00-1.676.662C6.602 6.234 6 7.009 6 8c0 .99.602 1.765 1.324 2.246.48.32 1.054.545 1.676.662v1.941c-.391-.127-.68-.317-.843-.504a1 1 0 10-1.51 1.31c.562.649 1.413 1.076 2.353 1.253V15a1 1 0 102 0v-.092a4.535 4.535 0 001.676-.662C13.398 13.766 14 12.991 14 12c0-.99-.602-1.765-1.324-2.246A4.535 4.535 0 0011 9.092V7.151c.391.127.68.317.843.504a1 1 0 101.511-1.31c-.563-.649-1.413-1.076-2.354-1.253V5z" clipRule="evenodd"/>
-                          </svg>
-                          <span className="font-semibold text-white">Get Recommendations</span>
-                        </>
-                      )}
-                    </div>
-                  </button>
-                </div>
+                )}
               </div>
             </div>
 
@@ -392,15 +400,25 @@ export default function BankSchemesPage() {
 
               {!recommendations && !loading && !error && (
                 <div className="rounded-2xl bg-gradient-to-br from-gray-800 to-gray-900 border border-gray-700/50 p-12 shadow-2xl text-center">
-                  <div className="w-20 h-20 mx-auto rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center mb-6">
+                  <div className="w-20 h-20 mx-auto rounded-2xl bg-gradient-to-br from-purple-500 to-pink-600 flex items-center justify-center mb-6">
                     <svg className="w-10 h-10 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
                     </svg>
                   </div>
-                  <h3 className="text-2xl font-bold text-white mb-3">Ready to Find Your Perfect Bank Schemes?</h3>
-                  <p className="text-gray-400 max-w-md mx-auto">
-                    Fill in your financial details on the left and click "Get Recommendations" to receive personalized banking and investment suggestions powered by AI.
+                  <h3 className="text-2xl font-bold text-white mb-3">Ready to Get AI-Powered Analysis?</h3>
+                  <p className="text-gray-400 max-w-md mx-auto mb-4">
+                    Follow these simple steps:
                   </p>
+                  <div className="max-w-lg mx-auto text-left space-y-3">
+                    <div className="flex items-start gap-3">
+                      <span className="flex-shrink-0 w-6 h-6 rounded-full bg-purple-500 text-white text-sm font-bold flex items-center justify-center">1</span>
+                      <p className="text-gray-300 text-sm">Generate MLX response for initial financial analysis</p>
+                    </div>
+                    <div className="flex items-start gap-3">
+                      <span className="flex-shrink-0 w-6 h-6 rounded-full bg-emerald-500 text-white text-sm font-bold flex items-center justify-center">2</span>
+                      <p className="text-gray-300 text-sm">Get curated bank schemes from SBI, ICICI & Bank of India using Gemini AI</p>
+                    </div>
+                  </div>
                 </div>
               )}
 

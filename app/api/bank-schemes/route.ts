@@ -7,9 +7,9 @@ export async function POST(request: NextRequest) {
     const financialProfile: FinancialProfile = body;
 
     // Validate that at least some financial information is provided
-    if (!financialProfile.monthlyIncome && !financialProfile.monthlySavings && !financialProfile.age && !financialProfile.transactionData) {
+    if (!financialProfile.monthlyIncome && !financialProfile.monthlySavings && !financialProfile.age && !financialProfile.transactionData && !financialProfile.mlxAnalysis) {
       return NextResponse.json(
-        { error: 'Please provide at least some financial information (income, savings, age, or transaction data)' },
+        { error: 'Please provide at least some financial information (income, savings, age, transaction data, or MLX analysis)' },
         { status: 400 }
       );
     }

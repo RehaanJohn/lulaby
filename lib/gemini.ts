@@ -13,6 +13,8 @@ export interface FinancialProfile {
   financialGoals?: string[];
   riskTolerance?: 'low' | 'medium' | 'high';
   transactionData?: any; // PDF extracted transaction data
+  mlxAnalysis?: string; // Analysis from MLX model
+  requestedBanks?: string[]; // Specific banks to focus on
 }
 
 export interface BankSchemeRecommendation {
@@ -42,10 +44,18 @@ export async function getBankSchemeRecommendations(
   financialProfile: FinancialProfile
 ): Promise<BankSchemeResponse> {
   try {
-    const model = genAI.getGenerativeModel({ model: 'gemini-pro' });
+    const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
 
     const transactionInfo = financialProfile.transactionData 
       ? `\n\nTransaction Data from Bank Statement/PDF:\n${JSON.stringify(financialProfile.transactionData, null, 2)}\n\nAnalyze this transaction data to understand the user's spending patterns, income sources, and financial behavior. Use this real data to provide more accurate recommendations.`
+      : '';
+
+    const mlxInfo = financialProfile.mlxAnalysis
+      ? `\n\nMLX AI Analysis:\n${financialProfile.mlxAnalysis}\n\nConsider this AI analysis when making your recommendations. Build upon these insights to provide more targeted bank scheme recommendations.`
+      : '';
+
+    const bankFocus = financialProfile.requestedBanks && financialProfile.requestedBanks.length > 0
+      ? `\n\nIMPORTANT: Focus specifically on schemes and products from these banks: ${financialProfile.requestedBanks.join(', ')}. Prioritize these banks in your recommendations.`
       : '';
 
     const prompt = `
@@ -60,7 +70,7 @@ Financial Profile:
 - Existing Savings: ${financialProfile.existingSavings ? `₹${financialProfile.existingSavings}` : 'Not specified'}
 - Number of Dependents: ${financialProfile.dependents || 'Not specified'}
 - Financial Goals: ${financialProfile.financialGoals?.join(', ') || 'Not specified'}
-- Risk Tolerance: ${financialProfile.riskTolerance || 'Not specified'}${transactionInfo}
+- Risk Tolerance: ${financialProfile.riskTolerance || 'Not specified'}${transactionInfo}${mlxInfo}${bankFocus}
 
 Based on this profile, recommend 3-5 suitable banking schemes/products including:
 - Savings accounts (high-interest, salary accounts, etc.)
@@ -141,7 +151,7 @@ export async function getChatbotResponse(
   conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }> = []
 ): Promise<string> {
   try {
-    const model = genAI.getGenerativeModel({ model: 'gemini-pro' });
+    const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
 
     // Build conversation context
     const context = conversationHistory

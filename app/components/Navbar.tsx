@@ -20,7 +20,15 @@ export default function Navbar() {
     if (token) {
       setAccessToken(token);
       setIsAuthenticated(true);
+      localStorage.setItem('gmailAccessToken', token);
       window.history.replaceState({}, '', window.location.pathname);
+    } else {
+      // Check if token exists in localStorage
+      const storedToken = localStorage.getItem('gmailAccessToken');
+      if (storedToken) {
+        setAccessToken(storedToken);
+        setIsAuthenticated(true);
+      }
     }
   }, []);
 
@@ -39,6 +47,7 @@ export default function Navbar() {
       await logout();
       setAccessToken("");
       setIsAuthenticated(false);
+      localStorage.removeItem('gmailAccessToken');
       router.push('/');
     } catch (error) {
       console.error('Logout error:', error);
